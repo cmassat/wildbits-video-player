@@ -1,0 +1,36 @@
+# Build outputs: rebuilt by build/build.sh and the check scripts.
+*.pgz
+*.map
+*.lst
+*.labels
+__pycache__/
+
+# Media is never committed: source clips, converted videos and previews
+# stay local. Copy .vid files to the SD-card root by hand.
+*.vid
+*.mp4
+*.mkv
+*.m4v
+*.webm
+*.mp3
+*.wav
+*.flac
+/assets/
+/media/
+
+# Distribution builds, zips and preview stills.
+/dist/
+*.zip
+/build/4bpp/
+
+# Generated raw/compressed media for the standalone RLE experiment.
+/build/rle-study/rlebench.dat
+
+# Third-party reference project (Commander X16 Media Studio), kept locally.
+/X16 MEDIA STUDIO 6/
+
+# Generated from docs/*.md; regenerate rather than commit.
+/docs/*.pdf
+
+# Hardware photos stay local; never tracked.
+/screenshots/

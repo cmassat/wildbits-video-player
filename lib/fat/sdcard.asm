@@ -1,0 +1,1384 @@
+; Core2x SDHC/SDXC SPI transport, read only.
+; Register definitions/protocol reference:
+; github.com/ghackwrench/F256_MicroKernel/blob/master/fat32/{regs.inc,sdcard.s}
+; Core2x I/O page layout: f256wiki.wildbitscomputing.com IO_Pages
+; Native mode, D=0, DBR=0, high IO decoding enabled. A/X/Y are 8-bit.
+; No MicroKernel calls. CMD0/8/55/41/58/17/18/12. No sector writes.
+sd .namespace
+; Core2x has two SD controllers, not one. Page 0 of the I/O space, per
+; f256wiki.wildbitscomputing.com IO_Pages:
+;
+;   slot 0  $DD00/$DD01  ->  $F01D00/$F01D01   external SD card
+;   slot 1  $DD20/$DD21  ->  $F01D20/$F01D21   internal SD card
+;
+; The card the machine boots and loads from is the internal one. Probing
+; slot 0 gives a live controller that clocks perfectly and never gets an
+; answer, because the slot is empty.
+SD_SLOT = 0
+
+.if SD_SLOT == 0
+SPI_CTRL = $F01D00
+SPI_DATA = $F01D01
+.else
+SPI_CTRL = $F01D20
+SPI_DATA = $F01D21
+.endif
+
+; Control register bits, confirmed by the wiki (BUSY, CLK, CS_EN) and by
+; F256_MicroKernel fat32/regs.inc.
+;   bit 0  CS_EN   card select
+;   bit 1  SPI_CLK set = 400 kHz init clock, clear = 12.5 MHz standard
+;   bit 7  BUSY    transfer in progress
+SPI_SPEED  = $02          ; 400 kHz initialization clock; init later selects $00
+CS_HIGH    = 1
+
+; The spec minimum is 74 clocks, and the kernel sends 80 because it runs on a
+; cold card. Ours has already been through the kernel's init, so it gets more.
+INIT_CLOCKS = 80          ; bytes, so 640 clocks
+CMD0_TRIES  = 16          ; real cards often ignore the first few
+
+
+; Set non-zero only when the card is known to have been initialized already;
+; that path skips CMD0/CMD8/ACMD41/CMD58 and goes straight to CMD17. The
+; current value 0 runs the complete cold-card initialization sequence.
+SKIP_INIT = 0
+
+; How many bytes to wait for R1. The spec allows NCR = 0-8 bytes, but this
+; card answered CMD17 on byte 17: with the old window of 16 the response was
+; missed by one and every command looked like a dead card.
+RESP_TRIES = 255
+
+
+.section code
+; Abort the test on a transport/command timeout, retaining the stage.
+checked .macro
+    bcs +
+    jmp failed
++
+.endmacro
+
+init
+    #push_reg
+    #all8
+   
+    lda #0
+    sta result
+    sta stage
+    sta arg+0
+    sta arg+1
+    sta arg+2
+    sta arg+3
+    sta speed
+    sta busy_seen
+    sta sel_read
+    ; Clear diagnostic payload so a partial read is recognizable.
+    ldx #0
+_clear
+    sta sector,x
+    sta sector+$100,x
+    inx
+    bne _clear
+    lda #1
+    sta stage                 ; initial deselected clocks, slow SPI
+    lda #SPI_SPEED
+    sta speed
+    jsr deselect
+    ldy #INIT_CLOCKS
+_clocks
+     
+    lda #$FF
+    jsr exchange
+    #checked
+    dey
+    bne _clocks
+    
+    
+.if SKIP_INIT != 0
+    jmp _cmd17                ; card is already up; nothing to initialise
+.endif
+
+    lda #2
+    sta stage                 ; CMD0: enter idle
+    lda #CMD0_TRIES
+    sta retries
+_cmd0
+    lda #$95
+    sta crc
+    lda #0
+    jsr command
+    bcc _cmd0_retry           ; transport timeout
+    cmp #1
+    beq _cmd0_ok              ; R1 = idle
+_cmd0_retry
+    dec retries
+    beq _cmd0_give_up
+    jsr deselect              ; re-clock deselected, then try again
+    ldy #INIT_CLOCKS
+_cmd0_clocks
+    lda #$FF
+    jsr exchange
+    dey
+    bne _cmd0_clocks
+    bra _cmd0
+_cmd0_give_up
+    jmp failed
+_cmd0_ok
+    lda #3
+    sta stage                 ; CMD8: SD v2 voltage/check pattern
+    lda #$01
+    sta arg+2
+    lda #$AA
+    sta arg+3
+    lda #$87
+    sta crc
+    lda #8
+    jsr command
+    #checked
+    cmp #1
+    beq +
+    jmp failed
++
+    ldy #0
+_r7
+    lda #$FF
+    jsr exchange
+    #checked
+    sta reply,y
+    iny
+    cpy #4
+    bne _r7
+    lda reply+2
+    cmp #1
+    beq +
+    jmp failed
++
+    lda reply+3
+    cmp #$AA
+    beq +
+    jmp failed
++
+    lda #4
+    sta stage                 ; CMD55/ACMD41: bounded initialization
+    lda #$FF
+    sta retries
+    lda #1
+    sta crc
+_init
+    lda #0
+    sta arg+0
+    sta arg+2
+    sta arg+3
+    lda #55
+    jsr command
+    #checked
+    cmp #2
+    bcc +
+    jmp failed
++
+    lda #$40
+    sta arg+0                 ; HCS, argument $40000000
+    lda #41
+    jsr command
+    #checked
+    cmp #0
+    beq _ready
+    cmp #1
+    beq +
+    jmp failed
++
+    dec retries
+    bne _init
+    jmp failed
+_ready
+
+    
+    lda #5
+    sta stage                 ; CMD58: require block-addressed SDHC/SDXC
+    lda #0
+    sta arg+0
+    lda #58
+    jsr command
+    #checked
+    cmp #0
+    beq +
+    jmp failed
++
+    ldy #0
+_ocr
+    lda #$FF
+    jsr exchange
+    #checked
+    sta ocr,y
+    iny
+    cpy #4
+    bne _ocr
+    lda ocr
+    and #$C0                  ; powered up and block addressing
+    cmp #$C0
+    beq +
+    jmp failed
++
+    ; Card is up and verified. Drop to the 12.5 MHz clock for data, which is
+    ; what the kernel does -- we have been running every transfer at the
+    ; 400 kHz init clock, and that is the last difference from a driver that
+    ; reads this card correctly.
+    lda #$00
+    sta speed
+
+_cmd17
+    lda #6
+    sta stage                 ; CMD17: read sector LBA zero
+    lda #$FF
+    sta crc                   ; ignored in SPI mode, but the end bit must be 1
+    lda #17
+    jsr command
+    #checked
+    cmp #0
+    beq +
+    jmp failed
++
+    lda #7
+    sta stage                 ; wait for $FE data token
+    ldx #0
+    ldy #0
+_token
+    lda #$FF
+    jsr exchange
+    #checked
+    cmp #$FE
+    beq _data
+    cmp #$FF
+    beq +
+    jmp failed                ; unexpected token/error
++
+    dey
+    bne _token
+    dex
+    bne _token
+    jmp failed
+_data
+    lda #8
+    sta stage                 ; read 512 bytes, then discard CRC bytes
+    ldy #0
+_first
+    lda #$FF
+    jsr exchange
+    #checked
+    sta sector,y
+    iny
+    bne _first
+_second
+    lda #$FF
+    jsr exchange
+    #checked
+    sta sector+$100,y
+    iny
+    bne _second
+    lda #$FF
+    jsr exchange
+    #checked
+    lda #$FF
+    jsr exchange
+    #checked
+    lda #1
+    sta result
+    bra finish
+failed
+    lda #$FF
+    sta result
+finish
+    jsr deselect              ; deselect even after an error
+    lda #$FF
+    jsr exchange              ; trailing clocks; bounded even if SPI stuck
+    bcs +
+    lda #$FF
+    sta result
++
+    lda SPI_CTRL
+    sta control
+    lda #$53
+    sta marker
+    lda #$44
+    sta marker+1
+    lda #$54
+    sta marker+2
+    lda #$31
+    sta marker+3              ; SDT1: completion marker
+    #pull_reg
+    rts
+
+; ------------------------------------------------------------------
+; Print the outcome through the terminal.
+;   st   stage reached, 1-8
+;   r1   most recent card response
+;   rs   01 = sector read OK, FF = failed
+;   f/i  first non-$FF byte the card sent, and the tries left when it came
+;   n    tries left when R1 arrived
+;   d    first two bytes of LBA 0;  sig  the $55AA at offset $1FE
+; ------------------------------------------------------------------
+report
+    #push_reg
+    #all8
+    ldx #0                    ; _banner
+    jsr _label
+    lda stage
+    jsr _hex
+    ldx #_r1lbl - _banner
+    jsr _label
+    lda r1
+    jsr _hex
+    ldx #_rslbl - _banner
+    jsr _label
+    lda result
+    jsr _hex
+    ldx #_flbl - _banner
+    jsr _label
+    lda first_byte
+    jsr _hex
+    ldx #_ilbl - _banner
+    jsr _label
+    lda first_idx
+    jsr _hex
+    ldx #_nlbl - _banner
+    jsr _label
+    lda resp_left
+    jsr _hex
+    ldx #_dlbl - _banner
+    jsr _label
+    lda sector
+    jsr _hex
+    lda sector + 1
+    jsr _hex
+    ldx #_siglbl - _banner
+    jsr _label
+    lda sector + $1fe
+    jsr _hex
+    lda sector + $1ff
+    jsr _hex
+    #pull_reg
+    rts
+
+; X = byte offset into the string table below. Prints up to the terminator.
+_label
+    lda _banner,x
+    beq _label_done
+    jsr terminal.write
+    inx
+    bra _label
+_label_done
+    rts
+
+_banner
+.if SD_SLOT == 0
+    .text "SD0 st=", 0       ; external slot, $F01D00
+.else
+    .text "SD1 st=", 0       ; internal slot, $F01D20
+.endif
+_r1lbl
+    .text " r1=", 0
+_rslbl
+    .text " rs=", 0
+_flbl
+    .text " f=", 0
+_ilbl
+    .text " i=", 0
+_nlbl
+    .text " n=", 0
+_dlbl
+    .text " d=", 0
+_siglbl
+    .text " sig=", 0
+
+; A -> two hex digits on screen.
+_hex
+    pha
+    lsr a
+    lsr a
+    lsr a
+    lsr a
+    jsr _nybble
+    pla
+    jsr _nybble
+    rts
+
+_nybble
+    and #$0f
+    cmp #10
+    bcc _digit
+    clc
+    adc #'A' - 10
+    bra _emit
+_digit
+    clc
+    adc #'0'
+_emit
+    jsr terminal.write
+    rts
+
+; ------------------------------------------------------------
+; Card select. speed always carries bit 0 clear, so one ora covers both senses.
+select
+    lda speed
+.if CS_HIGH != 0
+    ora #$01
+.endif
+    sta SPI_CTRL
+    rts
+
+deselect
+    lda speed
+.if CS_HIGH == 0
+    ora #$01
+.endif
+    sta SPI_CTRL
+    rts
+
+; Transfer one byte. Preserve X/Y. C=1 success, C=0 hardware timeout.
+; LDA long replaces BIT absolute; the sign bit is the SPI busy flag.
+exchange
+    phx
+    sta SPI_DATA              ; writing the data port starts the transfer
+
+
+    ldx #0
+_busy
+    lda SPI_CTRL
+    bpl _done
+    dex
+    bne _busy
+    plx
+    clc
+    rts
+_done
+    lda SPI_DATA
+    plx
+    sec
+    rts
+
+; ------------------------------------------------------------
+; Receive one data block into `sector`: wait for the $FE start token, then
+; the 512 data bytes, then the two CRC bytes. A read command (CMD17, or a
+; CMD18 still running) must already have been accepted with the card
+; selected. C=1 OK; C=0 on a timeout or an error token.
+;
+; Used by fat.read_sector (one block per CMD17) and by multi-block streams
+; (one block per call, all under one CMD18), so the byte loop exists once.
+; ------------------------------------------------------------
+; These loops use bank $F0 only between receive_begin and banked_crc_tail.
+; Absolute SPI accesses cost one cycle less than long accesses, and STX
+; starts the next transfer without the old TAX/LDA #$FF/STA/TXA shuffle.
+; BUSY is still polled: these changes assume no fixed controller timing.
+; As before, the hot loops have no per-byte hardware timeout.
+; X/Y MUST be 8-bit: a 16-bit STX would write the register after SPI_DATA.
+; All RAM accessed while DBR=$F0 is direct-page or long-indirect. The IRQ
+; handlers save DBR and set their own bank, so audio remains interruptible.
+receive_begin .macro
+    phb
+    lda #`SPI_DATA
+    pha
+    plb
+    ldx #$FF
+    stx @w SPI_DATA & $ffff
+    ldy #0
+.endmacro
+
+read_block
+    #push_reg
+    #all8
+    jsr wait_token
+    bcc _rb_fail
+    ; dest2 is bitmap-reader scratch, free during an ordinary sector read.
+    ; Keep the public dest unchanged. The indirect store lets DBR select
+    ; the SPI bank while this pointer still addresses bank-zero RAM.
+    lda #<sector
+    sta dest2
+    lda #>sector
+    sta dest2 + 1
+    lda #`sector
+    sta dest2 + 2
+    lda #2
+    sta passes
+    #receive_begin
+_rb_byte
+-   lda @w SPI_CTRL & $ffff
+    bmi -
+    lda @w SPI_DATA & $ffff
+    stx @w SPI_DATA & $ffff    ; X=$FF; next byte starts without changing A
+    sta [dest2],y
+    iny
+    nop                        ; first BUSY check at 17 cycles, not 15: see below
+    bne _rb_byte
+    inc dest2 + 1
+    dec passes
+    bne _rb_byte
+    jmp banked_crc_tail
+
+_rb_fail
+    #pull_reg
+    clc
+    rts
+
+; Wait for a data block's $FE start token. 8-bit A/X/Y on entry; uses X and
+; Y as a 65,536-try bound. C=1 got it; C=0 timeout or an error token.
+wait_token
+    ldx #0
+    ldy #0
+_wt
+    lda #$FF
+    jsr exchange
+    bcc _wt_fail
+    cmp #$FE
+    beq _wt_ok
+    cmp #$FF
+    bne _wt_fail              ; anything else is an error token
+    dey
+    bne _wt
+    dex
+    bne _wt
+_wt_fail
+    clc
+    rts
+_wt_ok
+    sec
+    rts
+
+; ------------------------------------------------------------
+; read_block, but straight to [dest] instead of into `sector`.
+;
+;   read_block_to    512 bytes to dest, dest + 1, ... ; dest += 512
+;   read_block_to2   to dest, dest + 2, ...            ; dest += 1024
+;
+; dest (direct page, 24-bit) is left just past what was written, so the
+; consecutive blocks of one destination need it set only once. It may
+; cross a 64 KB bank: the long-indirect stores and pointer increments
+; both carry into the bank byte.
+;
+; Same overlapped loop as read_block, with a long-indirect store and no
+; copy afterwards. That removes the caller's MVN (7 cycles a byte) or, for the stride-2 text plane, a 24-cycle copy
+; loop. Measured need: the video player's frames spent ~160,000 cycles each
+; copying out of `sector` (src/apps/video, 2026-11-19).
+;
+; The block is always stored whole, all 512 bytes: a caller with fewer real
+; bytes must make sure the rest are harmless where they land.
+; ------------------------------------------------------------
+; Direct pixels share a four-byte loop-control check. Each byte still waits
+; independently for BUSY and starts the next transfer before storing A.
+; A byte takes exactly 17 cycles from the stx that starts it (measured
+; 2026-11-24, src/apps/sdcard test 6). A BUSY check before that always
+; fails and costs a 7-cycle re-check, so each copy pads the gap to its next
+; check to exactly 17: `pad` = 5 when the next copy follows at once (6 + 2
+; + 5 + 4), 2 before the closing bne (6 + 2 + 2 + 3 + 4). nop and bit dp
+; change no flag the loop reads: bne tests the last iny, bmi its own lda.
+receive_to_pixel .macro pad
+-   lda @w SPI_CTRL & $ffff
+    bmi -
+    lda @w SPI_DATA & $ffff
+    stx @w SPI_DATA & $ffff
+    sta [dest],y
+    iny
+.if \pad == 5
+    nop
+    bit passes                ; 3 cycles; direct page, so bank 0 under DBR $F0
+.elsif \pad == 2
+    nop
+.endif
+.endmacro
+
+read_block_to
+    #push_reg
+    #all8
+    jsr wait_token
+    bcc _rbt_fail
+    lda #2                    ; two passes of 256
+    sta passes
+    #receive_begin
+_rbt_byte
+    #receive_to_pixel 5
+    #receive_to_pixel 5
+    #receive_to_pixel 5
+    #receive_to_pixel 2
+    bne _rbt_byte              ; Y wraps after 64 four-pixel groups
+    inc dest + 1
+    bne +
+    inc dest + 2             ; full-height frames cross a bank
++   dec passes
+    bne _rbt_byte
+    jmp banked_crc_tail
+_rbt_fail
+    #pull_reg
+    clc
+    rts
+
+; The destination must begin on a sector boundary in bank $08. Patch the
+; page byte of each long STA operand before entering the SPI register bank.
+; This entry point requires writable bank-zero code and DBR=0.
+PACKED_STORE_BASE = $080000
+
+read_block_packed
+    #push_reg
+    #all8
+    lda dest + 2
+    cmp #`PACKED_STORE_BASE
+    bne _packed_fallback
+    lda dest + 1
+    and #1
+    ora dest
+    beq _packed_begin
+_packed_fallback
+    #pull_reg
+    jmp read_block_to
+_packed_begin
+    jsr wait_token
+    bcs +
+    #pull_reg
+    clc
+    rts
++   lda dest + 1
+    sta @w store_0 + 2
+    sta @w store_1 + 2
+    sta @w store_2 + 2
+    sta @w store_3 + 2
+    inc a
+    sta @w store_4 + 2
+    sta @w store_5 + 2
+    sta @w store_6 + 2
+    sta @w store_7 + 2
+    inc a
+    sta dest + 1
+    bne +
+    inc dest + 2
++   phb
+    lda #`SPI_DATA
+    pha
+    plb
+    ldy #$ff
+    sty @w SPI_DATA & $ffff
+    ldx #0
+_fixed_first
+    #packed_clock_byte
+store_0 .block
+    sta @l PACKED_STORE_BASE,x
+.bend
+    #packed_pad 6
+    inx
+    #packed_clock_byte
+store_1 .block
+    sta @l PACKED_STORE_BASE,x
+.bend
+    #packed_pad 6
+    inx
+    #packed_clock_byte
+store_2 .block
+    sta @l PACKED_STORE_BASE,x
+.bend
+    #packed_pad 6
+    inx
+    #packed_clock_byte
+store_3 .block
+    sta @l PACKED_STORE_BASE,x
+.bend
+    #packed_pad 3                ; before inx: bit changes Z, inx sets it again
+    inx
+    bne _fixed_first
+_fixed_second
+    #packed_clock_byte
+store_4 .block
+    sta @l PACKED_STORE_BASE + 256,x
+.bend
+    #packed_pad 6
+    inx
+    #packed_clock_byte
+store_5 .block
+    sta @l PACKED_STORE_BASE + 256,x
+.bend
+    #packed_pad 6
+    inx
+    #packed_clock_byte
+store_6 .block
+    sta @l PACKED_STORE_BASE + 256,x
+.bend
+    #packed_pad 6
+    inx
+    #packed_clock_byte
+store_7 .block
+    sta @l PACKED_STORE_BASE + 256,x
+.bend
+    #packed_pad 3                ; before inx: bit changes Z, inx sets it again
+    inx
+    bne _fixed_second
+    jmp banked_crc_tail
+
+; A byte takes exactly 17 cycles from the sty that starts it (measured
+; 2026-11-24, src/apps/sdcard test 6). Unpadded, the next check came at 11
+; (sta long,x 5 + inx 2 + lda 4) -- or 14 before the closing bne -- and
+; always failed into a 7-cycle re-check. Pad each gap to exactly 17:
+; 6 cycles inside the group, 3 before the bne.
+packed_pad .macro cycles
+.if \cycles == 6
+    nop
+    nop
+    nop
+.elsif \cycles == 3
+    bit passes                ; direct page: bank 0 under DBR $F0
+.endif
+.endmacro
+
+packed_clock_byte .macro
+-   lda @w SPI_CTRL & $ffff
+    bmi -
+    lda @w SPI_DATA & $ffff
+    sty @w SPI_DATA & $ffff
+.endmacro
+
+
+read_block_to2
+    #push_reg
+    #all8
+    jsr wait_token
+    bcc _rbt2_fail
+    lda #4                    ; four passes of 128 bytes, 256 apart
+    sta passes
+    #receive_begin
+_rbt2_byte
+    ; First BUSY check lands 17 cycles after the stx (sta 6 + iny 2 + iny 2
+    ; + bne 3 + lda 4): already exactly the measured byte time. No padding.
+-   lda @w SPI_CTRL & $ffff
+    bmi -
+    lda @w SPI_DATA & $ffff
+    stx @w SPI_DATA & $ffff    ; overlap the next transfer with this store
+    sta [dest],y
+    iny
+    iny
+    bne _rbt2_byte
+    inc dest + 1
+    bne +
+    inc dest + 2             ; full-height frames cross a bank
++   dec passes
+    bne _rbt2_byte
+    jmp banked_crc_tail
+_rbt2_fail
+    #pull_reg
+    clc
+    rts
+
+; ------------------------------------------------------------
+; read_block, doubling pixels 2x2 into a 320-wide bitmap (fat.into = 3).
+;
+; The block holds DBL_ROWS rows of DBL_W one-byte pixels, then padding that is
+; read and dropped. Each pixel p is written as p,p on the bitmap row at
+; [dest] AND on the row below it, so a DBL_W x N picture fills 2*DBL_W x 2N.
+; dest is left DBL_ROWS * DBL_PITCH further on: the next block carries on
+; from the next row. dest2 is this routine's own scratch, always dest + 320.
+;
+; Written for the video player's bitmap format (F256BMV1, src/apps/video).
+; The doubling rides in the same overlapped loop as read_block_to, so the
+; four stores run while the next byte is on the wire instead of in a second
+; pass over the frame. The 320-byte output row is split into 256+64-byte
+; spans, allowing 8-bit indexes and a constant $FF in X. Nominal loop-body
+; savings versus the old loop: 12 cycles/pixel in the first span and 10 in
+; the last, before BUSY waits and row setup. Hardware timing pending.
+; ------------------------------------------------------------
+DBL_W     = 160                ; source pixels per row
+DBL_ROWS  = 3                  ; rows per block: 480 bytes, 32 dropped
+DBL_PITCH = 640                ; two 320-byte bitmap rows per source row
+DBL_PAD   = 512 - DBL_W * DBL_ROWS
+
+read_block_dbl
+    #push_reg
+    #all8
+    jsr wait_token
+    bcc _rbd_fail
+    jsr dbl_dest2
+    lda #DBL_ROWS
+    sta passes
+    lda #$FF
+    sta @l SPI_DATA           ; start byte 0
+_rbd_row
+    ; Split the 320 output bytes at 256 so X/Y can stay 8-bit. X holds
+    ; $FF for STX: the next SPI transfer starts without disturbing pixel A.
+    ; The first span needs no CPY; Y wrapping ends its 128 source pixels.
+    phb
+    lda #`SPI_DATA
+    pha
+    plb
+    ldx #$FF
+    ldy #0
+_rbd_first
+    ; The four stores put the next BUSY check 35+ cycles after the stx, far
+    ; past the 17-cycle byte: this loop never waits, it is CPU-bound.
+-   lda @w SPI_CTRL & $ffff
+    bmi -
+    lda @w SPI_DATA & $ffff
+    stx @w SPI_DATA & $ffff
+    sta [dest],y
+    sta [dest2],y
+    iny
+    sta [dest],y
+    sta [dest2],y
+    iny
+    bne _rbd_first
+
+    ; Advance both 24-bit pointers by 256, including bank carry. No RAM
+    ; here depends on DBR: the pointers and passes are all direct-page.
+    inc dest + 1
+    bne +
+    inc dest + 2
++   inc dest2 + 1
+    bne +
+    inc dest2 + 2
++
+_rbd_last
+-   lda @w SPI_CTRL & $ffff
+    bmi -
+    lda @w SPI_DATA & $ffff
+    stx @w SPI_DATA & $ffff
+    sta [dest],y
+    sta [dest2],y
+    iny
+    sta [dest],y
+    sta [dest2],y
+    iny
+    cpy #(DBL_W * 2) - 256    ; last 32 source pixels, 64 output bytes
+    bne _rbd_last
+    plb                       ; helpers below require the caller's DBR=0
+
+    ; Undo the span's +256 before dbl_next_row adds the full row pitch.
+    ; dest2 is recomputed by that helper, so only dest needs restoring.
+    lda dest + 1
+    bne +
+    dec dest + 2
++   dec dest + 1
+    jsr dbl_next_row
+    #all8                     ; what dbl_next_row left; resync the assembler
+    dec passes
+    bne _rbd_row
+    ldy #DBL_PAD              ; drop the padding; the last pass starts the
+-   lda @l SPI_CTRL           ; first CRC byte
+    bmi -
+    lda @l SPI_DATA
+    lda #$FF
+    sta @l SPI_DATA
+    dey
+    bne -
+    jmp crc_tail
+_rbd_fail
+    #pull_reg
+    clc
+    rts
+
+; dest += DBL_PITCH, then dest2 = dest + 320. Leaves A/X/Y 8-bit.
+dbl_next_row
+    #all16
+    lda dest
+    clc
+    adc #DBL_PITCH
+    sta dest
+    #all8                     ; sep leaves the carry alone
+    lda dest + 2
+    adc #0
+    sta dest + 2
+    ; fall through
+dbl_dest2
+    #all16
+    lda dest
+    clc
+    adc #DBL_PITCH / 2
+    sta dest2
+    #all8
+    lda dest + 2
+    adc #0
+    sta dest2 + 2
+    rts
+
+; The slow path's version (fat.copy_into, fat.into = 3): the same doubling,
+; from the block already in `sector`.
+double_sector
+    #push_reg
+    jsr dbl_dest2
+    ldx #0
+_ds_row
+    #acc8idx16
+    ldy #0
+-   lda sector,x
+    sta [dest],y
+    sta [dest2],y
+    iny
+    sta [dest],y
+    sta [dest2],y
+    iny
+    inx
+    cpy #DBL_W * 2
+    bne -
+    phx
+    jsr dbl_next_row
+    #acc8idx16
+    plx
+    cpx #DBL_W * DBL_ROWS
+    bne _ds_row
+    #pull_reg
+    rts
+
+; ------------------------------------------------------------
+; read_block, doubling ROWS only (fat.into = 4): 320-pixel rows, each byte
+; written to the bitmap row at [dest] and to the row below it.
+;
+; A 320-byte row does not divide a 512-byte block, so rows run on across
+; blocks: dbl_col is where in the current row the next byte goes. The
+; caller sets dest to the first row and zeroes dbl_col once per frame.
+; Each block is taken in runs that also stop at column 256. This permits
+; 8-bit indexes and STX to start the next transfer without disturbing A.
+; Runs ending at column 256 use Y wrapping instead of a per-byte compare.
+; DBR is temporarily $F0 in the byte loops; pointer arithmetic and helpers
+; run with the caller's DBR=0. BUSY polling and interrupts are retained.
+; Four-pixel groups amortize loop control for aligned runs; odd columns
+; retain a scalar fallback. Each pixel still polls BUSY independently.
+; Prior to unrolling, 320x88 at 10 fps measured AVG/MAX 5.46 of 6 ticks,
+; with zero late frames and audio underruns. New timing is pending.
+; ------------------------------------------------------------
+ROW2_W = DBL_PITCH / 2         ; 320
+
+; Inline one wide pixel. Every copy retains its own BUSY poll: unrolling
+; removes loop control, not synchronization with the SPI controller.
+; The next check lands 18+ cycles after the stx (two stores, iny, lda), past
+; the 17-cycle byte (measured 2026-11-24): it never waits, so padding cannot
+; help; only fewer cycles of CPU work per pixel can.
+row2_pixel .macro
+-   lda @w SPI_CTRL & $ffff
+    bmi -
+    lda @w SPI_DATA & $ffff
+    stx @w SPI_DATA & $ffff
+    sta [dest],y
+    sta [dest2],y
+    iny
+.endmacro
+
+read_block_row2
+    #push_reg
+    #all8
+    jsr wait_token
+    bcs +
+    jmp _rr_fail
++   jsr dbl_dest2
+    lda #$FF
+    sta @l SPI_DATA           ; start byte 0
+    #all16
+    lda #512
+    sta row2_left
+_rr_run
+    #all16
+    ; Runs stop at a 256-byte span boundary, a row end, or the sector end.
+    ; That keeps the hot loop's indexes 8-bit, with $FF held in X.
+    lda dbl_col
+    cmp #256
+    bcs _rr_upper
+    lda #256
+    bra _rr_limit
+_rr_upper
+    lda #ROW2_W
+_rr_limit
+    sta row2_end
+    lda dbl_col
+    clc
+    adc row2_left
+    cmp row2_end
+    bcs +
+    sta row2_end
++   lda dbl_col
+    clc
+    adc row2_left
+    sec
+    sbc row2_end
+    sta row2_left
+    #all8
+    lda row2_end
+    sta passes                ; low-byte endpoint; zero means Y wraps
+    lda dbl_col + 1
+    beq _rr_bank
+    ; Columns 256..319 use pointers temporarily advanced by 256. Include
+    ; bank carry, even when the destination row straddles a 64 KB bank.
+    inc dest + 1
+    bne +
+    inc dest + 2
++   inc dest2 + 1
+    bne +
+    inc dest2 + 2
++
+_rr_bank
+    ldy dbl_col                ; low byte; load before changing the data bank
+    phb
+    lda #`SPI_DATA
+    pha
+    plb
+    ldx #$FF
+    ; Normal video runs begin/end on multiples of 64. Use four pixels per
+    ; branch there; retain the scalar path for arbitrary caller columns.
+    tya
+    ora passes
+    and #3
+    beq _rr_groups
+    jmp _rr_scalar
+_rr_groups
+    lda passes
+    beq _rr_wrap4
+_rr_byte4
+    #row2_pixel
+    #row2_pixel
+    #row2_pixel
+    #row2_pixel
+    cpy passes
+    bne _rr_byte4
+    bra _rr_stored
+_rr_wrap4
+    #row2_pixel
+    #row2_pixel
+    #row2_pixel
+    #row2_pixel
+    bne _rr_wrap4              ; Y wraps only after the complete group
+    bra _rr_stored
+_rr_scalar
+    lda passes
+    beq _rr_wrap
+_rr_byte
+    #row2_pixel
+    cpy passes
+    bne _rr_byte
+    bra _rr_stored
+_rr_wrap
+    #row2_pixel
+    bne _rr_wrap
+
+_rr_stored
+    plb
+    lda dbl_col + 1
+    beq _rr_count
+    ; Restore the row base after an upper-span run. Rebuild dest2 rather
+    ; than retaining the temporary +256 adjustment between calls.
+    lda dest + 1
+    bne +
+    dec dest + 2
++   dec dest + 1
+    jsr dbl_dest2
+_rr_count
+    #all16
+    lda row2_end
+    cmp #ROW2_W
+    bne _rr_partial
+    jsr dbl_next_row
+    #all16
+    lda #0
+_rr_partial
+    sta dbl_col
+    lda row2_left
+    beq _rr_done
+    jmp _rr_run
+_rr_done
+    #all8
+    jmp crc_tail              ; the last byte started the first CRC transfer
+_rr_fail
+    #pull_reg
+    clc
+    rts
+
+; The slow path's version (fat.copy_into, fat.into = 4).
+row2_sector
+    #push_reg
+    jsr dbl_dest2
+    #acc8idx16
+    ldx #0
+    ldy dbl_col
+_r2s
+    lda sector,x
+    sta [dest],y
+    sta [dest2],y
+    inx
+    iny
+    cpy #ROW2_W
+    bne +
+    phx
+    jsr dbl_next_row
+    #acc8idx16
+    plx
+    ldy #0
++   cpx #512
+    bne _r2s
+    sty dbl_col
+    #pull_reg
+    rts
+
+; All block readers arrive with #push_reg still on the stack and the
+; first CRC byte already on the wire. The banked readers also saved DBR;
+; bitmap readers keep DBR=0 and jump directly to crc_tail.
+banked_crc_tail
+    plb                       ; restore DBR before exchange / absolute RAM
+    ; fall through
+
+crc_tail
+-   lda @l SPI_CTRL
+    bmi -
+    lda @l SPI_DATA           ; first CRC byte, discarded
+    lda #$FF
+    jsr exchange              ; second CRC byte, discarded
+    bcc _ct_fail
+    #pull_reg
+    sec
+    rts
+_ct_fail
+    #pull_reg
+    clc
+    rts
+
+; ------------------------------------------------------------
+; Start a multi-block read (CMD18) at `arg` (block address, MSB first).
+; Leaves the card selected and the transfer running: take each block with
+; read_block, and end with multi_stop. Nothing else may use the card
+; in between. C=1 OK.
+;
+; Against CMD17 per sector this saves the command, its response wait and the
+; card's per-command access delay on every block but the first.
+; ------------------------------------------------------------
+multi_start
+    #push_reg
+    #all8
+    lda #$FF
+    sta crc                   ; ignored in SPI mode, end bit must be 1
+    lda #18
+    jsr command
+    bcc _ms_fail
+    cmp #0
+    bne _ms_fail
+    #pull_reg
+    sec
+    rts
+_ms_fail
+    jsr deselect
+    #pull_reg
+    clc
+    rts
+
+; ------------------------------------------------------------
+; Stop a multi-block read with CMD12 (STOP_TRANSMISSION), then deselect.
+;
+; Sent here byte by byte rather than through `command`, which deselects
+; before every command -- and the card is still mid-transfer. The procedure
+; is the usual SPI one (as in FatFs): the byte after CMD12 is a stuff byte
+; and is discarded, then comes R1, then the card holds the line low (busy)
+; until it is ready, then $FF. C=1 OK.
+; ------------------------------------------------------------
+mst_fail_far                  ; multi_stop's exits that a branch can't reach
+    jsr deselect
+    #pull_reg
+    clc
+    rts
+
+multi_stop
+    #push_reg
+    #all8
+    lda #1                    ; stop_why: 1 no R1 (or exchange timeout),
+    sta stop_why              ; 2 R1 nonzero (stop_r1), 3 busy timeout, 0 OK
+    stz stop_r1
+    ldy #0
+-   lda stop_packet,y
+    jsr exchange
+    bcc mst_fail_far
+    iny
+    cpy #6
+    bne -
+    lda #$FF
+    jsr exchange              ; the stuff byte
+    bcc mst_fail_far
+    ; R1 can come late. On the 25 MHz core (2026-11-30, tig3_10b.vid, the
+    ; file's last frame) the card sent no R1 in 16 bytes, nor in 255 (~0.6
+    ; ms): presumably still fetching the next block of the CMD18. Wait up to
+    ; 65,535 bytes (~150 ms). stop_wait counts them; stop_seen keeps the
+    ; first four, to tell an idle $FF line from data still streaming.
+    stz stop_wait
+    stz stop_wait + 1
+_mst_r1
+    lda #$FF
+    jsr exchange
+    bcc mst_fail_far
+    sta r1
+    ldy stop_wait + 1
+    bne +
+    ldy stop_wait
+    cpy #4
+    bcs +
+    sta stop_seen,y
++   lda r1
+    bpl _mst_response         ; R1 has bit 7 clear
+    inc stop_wait
+    bne _mst_r1
+    inc stop_wait + 1
+    lda stop_wait + 1
+    cmp #$FF
+    bne _mst_r1
+    bra _mst_fail             ; 65,280 bytes and no R1
+_mst_response
+    pha
+    lda stop_wait + 1         ; keep the longest wait since boot
+    cmp stop_wait_max + 1
+    bcc _mst_kept
+    bne _mst_new
+    lda stop_wait
+    cmp stop_wait_max
+    bcc _mst_kept
+_mst_new
+    lda stop_wait
+    sta stop_wait_max
+    lda stop_wait + 1
+    sta stop_wait_max + 1
+_mst_kept
+    pla
+    sta stop_r1
+    cmp #0
+    beq +
+    lda #2
+    sta stop_why
+    bra _mst_fail              ; a nonzero R1 is a command error
++   lda #3
+    sta stop_why
+_mst_busy
+    ldx #0
+    ldy #0
+-   lda #$FF
+    jsr exchange
+    bcc _mst_fail
+    cmp #$FF
+    beq _mst_done
+    dey
+    bne -
+    dex
+    bne -
+    bra _mst_fail
+_mst_done
+    stz stop_why
+    jsr deselect
+    lda #$FF
+    jsr exchange              ; release the line, as after any command
+    bcc _mst_fail
+    #pull_reg
+    sec
+    rts
+_mst_fail
+    jsr deselect
+    #pull_reg
+    clc
+    rts
+
+stop_packet
+    .byte $40 | 12, 0, 0, 0, 0, $61   ; CMD12, argument 0, CRC7 + end bit
+
+; A=command number. arg is four bytes in wire order (MSB first).
+; Leaves card selected. Returns R1 in A and records it; C=0 on timeout.
+command
+    stz first_byte            ; capture is per command, so the fields below
+    stz first_idx             ; always describe the attempt that just ran
+    ora #$40
+    sta cmd
+  
+    jsr deselect
+    lda #$FF
+    jsr exchange
+    bcc _error
+    jsr select
+    lda SPI_CTRL
+    sta sel_read              ; what the select write actually took
+    ldx #0
+    ldy #0
+_wait
+     
+    lda #$FF
+    jsr exchange
+    bcc _error
+    cmp #$FF
+    beq _send
+    dey
+    bne _wait
+    dex
+    bne _wait
+    bra _error
+_send
+    
+    ldy #0
+_packet
+    lda cmd,y                 ; cmd, four argument bytes, CRC
+    jsr exchange
+    bcc _error
+    iny
+    cpy #6
+    bne _packet
+   
+    ldy #RESP_TRIES
+_response
+    lda #$FF
+    jsr exchange
+    bcc _error
+    sta r1
+    cmp #$FF
+    beq _check                ; still idle, nothing to record
+    ldx first_idx
+    bne _check                ; already captured the first one
+    sta first_byte
+    tya
+    sta first_idx             ; tries left, so 255 means it came straight away
+_check
+    lda r1
+    bpl _ok
+    dey
+    bne _response
+_error
+    clc
+    rts
+_ok
+    sty resp_left             ; RESP_TRIES - this = bytes the card took
+    sec
+    rts
+.endsection
+
+.section dpage
+passes  .byte 0               ; block-reader counter; independent of DBR
+dest    .fill 3, 0            ; read_block_to / _to2 / _dbl: where the bytes go
+dest2   .fill 3, 0            ; read_block_dbl: the row below dest
+.endsection
+
+.section variables
+; This follows video's 64-byte snapshot at $8000.
+status
+result  .byte 0               ; 0=in progress, 1=read OK, FF=failed
+stage   .byte 0               ; stage numbers documented above
+r1      .byte 0               ; most recent command response
+stop_why .byte 0              ; multi_stop's last outcome, see multi_stop
+stop_r1  .byte 0              ; multi_stop's R1, or 0 if none arrived
+stop_wait .word 0             ; multi_stop: bytes before R1 came
+stop_wait_max .word 0         ; most stop_wait has been since the program started
+stop_seen .fill 4, 0          ; multi_stop: first four bytes after the stuff byte
+control .byte 0
+ocr     .fill 4, 0
+marker  .fill 4, 0
+reply   .fill 4, 0            ; CMD8 R7
+sector  .fill 512, 0
+cmd     .byte 0
+arg     .fill 4, 0
+crc     .byte 0
+speed   .byte 0
+retries .byte 0
+heart_beat .byte $61
+; Reserved transport diagnostic. init clears it, but the current exchange
+; routine does not update it.
+busy_seen  .byte 0
+; SPI_CTRL read back immediately after the select write in command. We fail at
+; CMD0, so this is always CMD0's. $03 = the select bit took.
+sel_read   .byte 0
+; Tries left when R1 arrived. RESP_TRIES minus this is how many bytes the
+; card actually took to answer.
+resp_left  .byte 0
+; First byte the card sent that was not $FF, and the try count remaining when
+; it arrived ($FF = the very first read). Reset at the top of every command,
+; so these always describe the attempt that just ran, unlike r1.
+first_byte .byte 0
+first_idx  .byte 0
+dbl_col   .word 0             ; read_block_row2: column in the current row
+row2_left .word 0             ; read_block_row2: bytes of the block to come
+row2_end  .word 0             ; read_block_row2: where this run stops
+.endsection
+.endnamespace

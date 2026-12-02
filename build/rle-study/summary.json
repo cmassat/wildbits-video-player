@@ -1,0 +1,284 @@
+{
+  "repeats": 8,
+  "raw_bytes": 56320,
+  "samples": [
+    {
+      "id": 0,
+      "clip": "assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm",
+      "time_seconds": 19.34175,
+      "raw_bytes": 56320,
+      "packed_bytes": 3760,
+      "packed_sectors": 8,
+      "skips": false,
+      "ratio": 0.066761
+    },
+    {
+      "id": 1,
+      "clip": "assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm",
+      "time_seconds": 58.02525,
+      "raw_bytes": 56320,
+      "packed_bytes": 3753,
+      "packed_sectors": 8,
+      "skips": false,
+      "ratio": 0.066637
+    },
+    {
+      "id": 2,
+      "clip": "assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm",
+      "time_seconds": 96.70875,
+      "raw_bytes": 56320,
+      "packed_bytes": 5436,
+      "packed_sectors": 11,
+      "skips": false,
+      "ratio": 0.09652
+    },
+    {
+      "id": 3,
+      "clip": "assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm",
+      "time_seconds": 135.39225,
+      "raw_bytes": 56320,
+      "packed_bytes": 3477,
+      "packed_sectors": 7,
+      "skips": false,
+      "ratio": 0.061737
+    },
+    {
+      "id": 4,
+      "clip": "assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm",
+      "time_seconds": 174.07575,
+      "raw_bytes": 56320,
+      "packed_bytes": 3645,
+      "packed_sectors": 8,
+      "skips": false,
+      "ratio": 0.064719
+    },
+    {
+      "id": 5,
+      "clip": "assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm",
+      "time_seconds": 212.75925,
+      "raw_bytes": 56320,
+      "packed_bytes": 4769,
+      "packed_sectors": 10,
+      "skips": false,
+      "ratio": 0.084677
+    },
+    {
+      "id": 6,
+      "clip": "assets/Sintel - Third Open Movie by Blender Foundation.mp4",
+      "time_seconds": 74.007749,
+      "raw_bytes": 56320,
+      "packed_bytes": 38044,
+      "packed_sectors": 75,
+      "skips": false,
+      "ratio": 0.675497
+    },
+    {
+      "id": 7,
+      "clip": "assets/Sintel - Third Open Movie by Blender Foundation.mp4",
+      "time_seconds": 222.023248,
+      "raw_bytes": 56320,
+      "packed_bytes": 38883,
+      "packed_sectors": 76,
+      "skips": false,
+      "ratio": 0.690394
+    },
+    {
+      "id": 8,
+      "clip": "assets/Sintel - Third Open Movie by Blender Foundation.mp4",
+      "time_seconds": 370.038747,
+      "raw_bytes": 56320,
+      "packed_bytes": 24989,
+      "packed_sectors": 49,
+      "skips": false,
+      "ratio": 0.443697
+    },
+    {
+      "id": 9,
+      "clip": "assets/Sintel - Third Open Movie by Blender Foundation.mp4",
+      "time_seconds": 518.054246,
+      "raw_bytes": 56320,
+      "packed_bytes": 28749,
+      "packed_sectors": 57,
+      "skips": false,
+      "ratio": 0.510458
+    },
+    {
+      "id": 10,
+      "clip": "assets/Sintel - Third Open Movie by Blender Foundation.mp4",
+      "time_seconds": 666.069745,
+      "raw_bytes": 56320,
+      "packed_bytes": 29042,
+      "packed_sectors": 57,
+      "skips": false,
+      "ratio": 0.515661
+    },
+    {
+      "id": 11,
+      "clip": "assets/Sintel - Third Open Movie by Blender Foundation.mp4",
+      "time_seconds": 814.085244,
+      "raw_bytes": 56320,
+      "packed_bytes": 40791,
+      "packed_sectors": 80,
+      "skips": false,
+      "ratio": 0.724272
+    },
+    {
+      "id": 12,
+      "clip": "assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm",
+      "time_seconds": 19.34175,
+      "raw_bytes": 56320,
+      "packed_bytes": 2518,
+      "packed_sectors": 5,
+      "skips": true,
+      "ratio": 0.044709
+    },
+    {
+      "id": 13,
+      "clip": "assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm",
+      "time_seconds": 58.02525,
+      "raw_bytes": 56320,
+      "packed_bytes": 4689,
+      "packed_sectors": 10,
+      "skips": true,
+      "ratio": 0.083256
+    },
+    {
+      "id": 14,
+      "clip": "assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm",
+      "time_seconds": 96.70875,
+      "raw_bytes": 56320,
+      "packed_bytes": 6808,
+      "packed_sectors": 14,
+      "skips": true,
+      "ratio": 0.120881
+    },
+    {
+      "id": 15,
+      "clip": "assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm",
+      "time_seconds": 135.39225,
+      "raw_bytes": 56320,
+      "packed_bytes": 2155,
+      "packed_sectors": 5,
+      "skips": true,
+      "ratio": 0.038263
+    },
+    {
+      "id": 16,
+      "clip": "assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm",
+      "time_seconds": 174.07575,
+      "raw_bytes": 56320,
+      "packed_bytes": 2997,
+      "packed_sectors": 6,
+      "skips": true,
+      "ratio": 0.053214
+    },
+    {
+      "id": 17,
+      "clip": "assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm",
+      "time_seconds": 212.75925,
+      "raw_bytes": 56320,
+      "packed_bytes": 4787,
+      "packed_sectors": 10,
+      "skips": true,
+      "ratio": 0.084996
+    },
+    {
+      "id": 18,
+      "clip": "assets/tigger-2026-09-01.mp4",
+      "time_seconds": 6.570667,
+      "raw_bytes": 56320,
+      "packed_bytes": 37073,
+      "packed_sectors": 73,
+      "skips": true,
+      "ratio": 0.658256
+    },
+    {
+      "id": 19,
+      "clip": "assets/tigger-2026-09-01.mp4",
+      "time_seconds": 19.712,
+      "raw_bytes": 56320,
+      "packed_bytes": 39950,
+      "packed_sectors": 79,
+      "skips": true,
+      "ratio": 0.709339
+    },
+    {
+      "id": 20,
+      "clip": "assets/tigger-2026-09-01.mp4",
+      "time_seconds": 32.853333,
+      "raw_bytes": 56320,
+      "packed_bytes": 43905,
+      "packed_sectors": 86,
+      "skips": true,
+      "ratio": 0.779563
+    },
+    {
+      "id": 21,
+      "clip": "assets/tigger-2026-09-01.mp4",
+      "time_seconds": 45.994667,
+      "raw_bytes": 56320,
+      "packed_bytes": 39095,
+      "packed_sectors": 77,
+      "skips": true,
+      "ratio": 0.694158
+    },
+    {
+      "id": 22,
+      "clip": "assets/tigger-2026-09-01.mp4",
+      "time_seconds": 59.136,
+      "raw_bytes": 56320,
+      "packed_bytes": 41768,
+      "packed_sectors": 82,
+      "skips": true,
+      "ratio": 0.741619
+    },
+    {
+      "id": 23,
+      "clip": "assets/tigger-2026-09-01.mp4",
+      "time_seconds": 72.277333,
+      "raw_bytes": 56320,
+      "packed_bytes": 34311,
+      "packed_sectors": 68,
+      "skips": true,
+      "ratio": 0.609215
+    }
+  ],
+  "summaries": [
+    {
+      "clip": "assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm",
+      "skips": false,
+      "samples": 6,
+      "average_bytes": 4140.0,
+      "worst_bytes": 5436,
+      "average_sectors": 8.67,
+      "worst_sectors": 11
+    },
+    {
+      "clip": "assets/Sintel - Third Open Movie by Blender Foundation.mp4",
+      "skips": false,
+      "samples": 6,
+      "average_bytes": 33416.3,
+      "worst_bytes": 40791,
+      "average_sectors": 65.67,
+      "worst_sectors": 80
+    },
+    {
+      "clip": "assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm",
+      "skips": true,
+      "samples": 6,
+      "average_bytes": 3992.3,
+      "worst_bytes": 6808,
+      "average_sectors": 8.33,
+      "worst_sectors": 14
+    },
+    {
+      "clip": "assets/tigger-2026-09-01.mp4",
+      "skips": true,
+      "samples": 6,
+      "average_bytes": 39350.3,
+      "worst_bytes": 43905,
+      "average_sectors": 77.5,
+      "worst_sectors": 86
+    }
+  ]
+}

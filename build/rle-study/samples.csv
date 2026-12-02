@@ -1,0 +1,25 @@
+id,clip,time_seconds,raw_bytes,packed_bytes,packed_sectors,skips,ratio
+0,assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm,19.34175,56320,3760,8,False,0.066761
+1,assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm,58.02525,56320,3753,8,False,0.066637
+2,assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm,96.70875,56320,5436,11,False,0.09652
+3,assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm,135.39225,56320,3477,7,False,0.061737
+4,assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm,174.07575,56320,3645,8,False,0.064719
+5,assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm,212.75925,56320,4769,10,False,0.084677
+6,assets/Sintel - Third Open Movie by Blender Foundation.mp4,74.007749,56320,38044,75,False,0.675497
+7,assets/Sintel - Third Open Movie by Blender Foundation.mp4,222.023248,56320,38883,76,False,0.690394
+8,assets/Sintel - Third Open Movie by Blender Foundation.mp4,370.038747,56320,24989,49,False,0.443697
+9,assets/Sintel - Third Open Movie by Blender Foundation.mp4,518.054246,56320,28749,57,False,0.510458
+10,assets/Sintel - Third Open Movie by Blender Foundation.mp4,666.069745,56320,29042,57,False,0.515661
+11,assets/Sintel - Third Open Movie by Blender Foundation.mp4,814.085244,56320,40791,80,False,0.724272
+12,assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm,19.34175,56320,2518,5,True,0.044709
+13,assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm,58.02525,56320,4689,10,True,0.083256
+14,assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm,96.70875,56320,6808,14,True,0.120881
+15,assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm,135.39225,56320,2155,5,True,0.038263
+16,assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm,174.07575,56320,2997,6,True,0.053214
+17,assets/[Alstroemeria Records]Bad Apple!! feat.nomico(Shadow Animation Version)[ACVS.008_Tr.00] [i41KoE0iMYU].webm,212.75925,56320,4787,10,True,0.084996
+18,assets/tigger-2026-09-01.mp4,6.570667,56320,37073,73,True,0.658256
+19,assets/tigger-2026-09-01.mp4,19.712,56320,39950,79,True,0.709339
+20,assets/tigger-2026-09-01.mp4,32.853333,56320,43905,86,True,0.779563
+21,assets/tigger-2026-09-01.mp4,45.994667,56320,39095,77,True,0.694158
+22,assets/tigger-2026-09-01.mp4,59.136,56320,41768,82,True,0.741619
+23,assets/tigger-2026-09-01.mp4,72.277333,56320,34311,68,True,0.609215
