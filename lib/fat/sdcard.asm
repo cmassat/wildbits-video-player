@@ -48,6 +48,24 @@ SKIP_INIT = 0
 ; missed by one and every command looked like a dead card.
 RESP_TRIES = 255
 
+; SD_WAIT = 1 polls BUSY before every data byte in the block readers, which
+; is correct on any controller. SD_WAIT = 0 (the default) drops that poll and
+; relies on the byte finishing before the loop reads it: every hot loop puts
+; at least 11 cycles between the write that starts a byte and the read that
+; takes it. Measured byte time (src/apps/sdcard test 6): 17 cycles on the
+; original Core2x SD controller, 5 on the 25 MHz core of 2026-11-30. So
+; SD_WAIT = 0 needs the 25 MHz core, and sd.init proves it at stage 9: a
+; slower controller fails init there instead of returning wrong data.
+; Build with -D sd.SD_WAIT=1 for an older core: this file is inside the sd
+; namespace, so a plain -D SD_WAIT=1 defines a different symbol and is ignored.
+.weak
+SD_WAIT = 0
+.endweak
+
+; Probe gap for stage 9, in cycles from the write to the BUSY read. Must be
+; below every hot loop's gap (11 at the tightest, read_block_packed).
+SD_PROBE_TRIES = 16
+
 
 .section code
 ; Abort the test on a transport/command timeout, retaining the stage.
@@ -280,6 +298,10 @@ _second
     lda #$FF
     jsr exchange
     #checked
+.if SD_WAIT == 0
+    jsr probe_byte_time
+    #checked
+.endif
     lda #1
     sta result
     bra finish
@@ -306,6 +328,45 @@ finish
     sta marker+3              ; SDT1: completion marker
     #pull_reg
     rts
+
+.if SD_WAIT == 0
+; Stage 9: prove the controller finishes a byte within 7 cycles, which the
+; no-wait block readers (SD_WAIT = 0) depend on. Interrupts off so nothing
+; stretches the gap. Card selected and idle: it answers $FF to the clocks.
+; C=1 fast enough; C=0 BUSY was still set, or never cleared.
+probe_byte_time
+    lda #9
+    sta stage
+    php
+    sei
+    ldy #SD_PROBE_TRIES
+_pb_try
+    lda #$FF
+    sta @l SPI_DATA           ; byte starts on this write
+    nop                       ; 2 + lda long 5: read lands 7 cycles later
+    lda @l SPI_CTRL
+    bmi _pb_slow
+    ldx #0
+-   lda @l SPI_CTRL           ; let it finish before the next try
+    bpl +
+    dex
+    bne -
+    bra _pb_slow
++   dey
+    bne _pb_try
+    plp
+    sec
+    rts
+_pb_slow
+    ldx #0                    ; drain the byte so the caller can deselect
+-   lda @l SPI_CTRL
+    bpl +
+    dex
+    bne -
++   plp
+    clc
+    rts
+.endif
 
 ; ------------------------------------------------------------------
 ; Print the outcome through the terminal.
@@ -467,7 +528,7 @@ _done
 ; These loops use bank $F0 only between receive_begin and banked_crc_tail.
 ; Absolute SPI accesses cost one cycle less than long accesses, and STX
 ; starts the next transfer without the old TAX/LDA #$FF/STA/TXA shuffle.
-; BUSY is still polled: these changes assume no fixed controller timing.
+; BUSY is polled only when SD_WAIT = 1; see SD_WAIT above.
 ; As before, the hot loops have no per-byte hardware timeout.
 ; X/Y MUST be 8-bit: a 16-bit STX would write the register after SPI_DATA.
 ; All RAM accessed while DBR=$F0 is direct-page or long-indirect. The IRQ
@@ -479,7 +540,20 @@ receive_begin .macro
     plb
     ldx #$FF
     stx @w SPI_DATA & $ffff
+.if SD_WAIT == 0
+    nop                       ; first read 10 cycles after the stx, not 6
+    nop
+.endif
     ldy #0
+.endmacro
+
+; Wait for the byte in flight to finish. Absolute addressing: DBR = $F0.
+; Nothing at all when SD_WAIT = 0.
+spi_wait .macro
+.if SD_WAIT
+-   lda @w SPI_CTRL & $ffff
+    bmi -
+.endif
 .endmacro
 
 read_block
@@ -500,13 +574,14 @@ read_block
     sta passes
     #receive_begin
 _rb_byte
--   lda @w SPI_CTRL & $ffff
-    bmi -
+    #spi_wait
     lda @w SPI_DATA & $ffff
     stx @w SPI_DATA & $ffff    ; X=$FF; next byte starts without changing A
     sta [dest2],y
     iny
+.if SD_WAIT
     nop                        ; first BUSY check at 17 cycles, not 15: see below
+.endif
     bne _rb_byte
     inc dest2 + 1
     dec passes
@@ -570,13 +645,13 @@ _wt_ok
 ; + 5 + 4), 2 before the closing bne (6 + 2 + 2 + 3 + 4). nop and bit dp
 ; change no flag the loop reads: bne tests the last iny, bmi its own lda.
 receive_to_pixel .macro pad
--   lda @w SPI_CTRL & $ffff
-    bmi -
+    #spi_wait
     lda @w SPI_DATA & $ffff
     stx @w SPI_DATA & $ffff
     sta [dest],y
     iny
-.if \pad == 5
+.if SD_WAIT == 0
+.elsif \pad == 5
     nop
     bit passes                ; 3 cycles; direct page, so bank 0 under DBR $F0
 .elsif \pad == 2
@@ -584,6 +659,101 @@ receive_to_pixel .macro pad
 .endif
 .endmacro
 
+.if SD_WAIT == 0
+; No-wait version (2026-11-30): the same self-modified `sta long,x` stores
+; as read_block_packed, for any destination. Before the loop the eight
+; stores are patched with dest (the first 256 bytes) and dest + 256 (the
+; second), so each byte is lda 4 + sty 4 + sta long,x 5 + inx 2 = 15 cycles
+; plus a quarter branch, against 16.75 with sta [dest],y. long,x carries
+; into the bank byte, so dest need not be aligned and a sector may cross a
+; bank. Needs DBR = 0 and writable bank-0 code, as read_block_packed does.
+; dest is left 512 further on, as before.
+rbt_read .macro
+    lda @w SPI_DATA & $ffff
+    sty @w SPI_DATA & $ffff    ; start the next byte (Y = $FF)
+.endmacro
+
+read_block_to
+    #push_reg
+    #all8
+    jsr wait_token
+    bcs +
+    jmp _rbt_fail
++   #all16
+    lda dest                   ; first half: dest
+    sta _rbt_s0 + 1
+    sta _rbt_s1 + 1
+    sta _rbt_s2 + 1
+    sta _rbt_s3 + 1
+    clc
+    adc #256                   ; second half: dest + 256
+    sta _rbt_s4 + 1
+    sta _rbt_s5 + 1
+    sta _rbt_s6 + 1
+    sta _rbt_s7 + 1
+    #all8                      ; sep keeps the carry for the bank
+    lda dest + 2
+    sta _rbt_s0 + 3
+    sta _rbt_s1 + 3
+    sta _rbt_s2 + 3
+    sta _rbt_s3 + 3
+    adc #0
+    sta _rbt_s4 + 3
+    sta _rbt_s5 + 3
+    sta _rbt_s6 + 3
+    sta _rbt_s7 + 3
+    #all16
+    lda dest                   ; dest += 512 for the caller
+    clc
+    adc #512
+    sta dest
+    #all8
+    lda dest + 2
+    adc #0
+    sta dest + 2
+    phb
+    lda #`SPI_DATA
+    pha
+    plb
+    ldy #$FF
+    sty @w SPI_DATA & $ffff    ; start byte 0
+    nop                       ; first read 10 cycles after the sty
+    nop
+    ldx #0
+_rbt_first
+    #rbt_read
+_rbt_s0 sta @l 0,x             ; operand patched per sector
+    inx
+    #rbt_read
+_rbt_s1 sta @l 0,x             ; operand patched per sector
+    inx
+    #rbt_read
+_rbt_s2 sta @l 0,x             ; operand patched per sector
+    inx
+    #rbt_read
+_rbt_s3 sta @l 0,x             ; operand patched per sector
+    inx
+    bne _rbt_first             ; X wraps after 64 four-byte groups
+_rbt_second
+    #rbt_read
+_rbt_s4 sta @l 0,x             ; operand patched per sector
+    inx
+    #rbt_read
+_rbt_s5 sta @l 0,x             ; operand patched per sector
+    inx
+    #rbt_read
+_rbt_s6 sta @l 0,x             ; operand patched per sector
+    inx
+    #rbt_read
+_rbt_s7 sta @l 0,x             ; operand patched per sector
+    inx
+    bne _rbt_second
+    jmp banked_crc_tail        ; the last sty started the first CRC byte
+_rbt_fail
+    #pull_reg
+    clc
+    rts
+.else
 read_block_to
     #push_reg
     #all8
@@ -608,6 +778,7 @@ _rbt_fail
     #pull_reg
     clc
     rts
+.endif
 
 ; The destination must begin on a sector boundary in bank $08. Patch the
 ; page byte of each long STA operand before entering the SPI register bank.
@@ -653,6 +824,10 @@ _packed_begin
     plb
     ldy #$ff
     sty @w SPI_DATA & $ffff
+.if SD_WAIT == 0
+    nop                       ; first read 10 cycles after the sty, not 6
+    nop
+.endif
     ldx #0
 _fixed_first
     #packed_clock_byte
@@ -714,7 +889,8 @@ store_7 .block
 ; always failed into a 7-cycle re-check. Pad each gap to exactly 17:
 ; 6 cycles inside the group, 3 before the bne.
 packed_pad .macro cycles
-.if \cycles == 6
+.if SD_WAIT == 0
+.elsif \cycles == 6
     nop
     nop
     nop
@@ -724,8 +900,7 @@ packed_pad .macro cycles
 .endmacro
 
 packed_clock_byte .macro
--   lda @w SPI_CTRL & $ffff
-    bmi -
+    #spi_wait
     lda @w SPI_DATA & $ffff
     sty @w SPI_DATA & $ffff
 .endmacro
@@ -742,8 +917,7 @@ read_block_to2
 _rbt2_byte
     ; First BUSY check lands 17 cycles after the stx (sta 6 + iny 2 + iny 2
     ; + bne 3 + lda 4): already exactly the measured byte time. No padding.
--   lda @w SPI_CTRL & $ffff
-    bmi -
+    #spi_wait
     lda @w SPI_DATA & $ffff
     stx @w SPI_DATA & $ffff    ; overlap the next transfer with this store
     sta [dest],y
@@ -806,8 +980,7 @@ _rbd_row
 _rbd_first
     ; The four stores put the next BUSY check 35+ cycles after the stx, far
     ; past the 17-cycle byte: this loop never waits, it is CPU-bound.
--   lda @w SPI_CTRL & $ffff
-    bmi -
+    #spi_wait
     lda @w SPI_DATA & $ffff
     stx @w SPI_DATA & $ffff
     sta [dest],y
@@ -828,8 +1001,7 @@ _rbd_first
     inc dest2 + 2
 +
 _rbd_last
--   lda @w SPI_CTRL & $ffff
-    bmi -
+    #spi_wait
     lda @w SPI_DATA & $ffff
     stx @w SPI_DATA & $ffff
     sta [dest],y
@@ -943,8 +1115,7 @@ ROW2_W = DBL_PITCH / 2         ; 320
 ; the 17-cycle byte (measured 2026-11-24): it never waits, so padding cannot
 ; help; only fewer cycles of CPU work per pixel can.
 row2_pixel .macro
--   lda @w SPI_CTRL & $ffff
-    bmi -
+    #spi_wait
     lda @w SPI_DATA & $ffff
     stx @w SPI_DATA & $ffff
     sta [dest],y

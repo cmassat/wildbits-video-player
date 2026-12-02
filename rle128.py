@@ -11,6 +11,8 @@ are -- whatever that buffer already shows. A one-byte literal, which control
 Streams without skip mode are unchanged, so F256BMV2 files still decode.
 """
 
+import os
+
 SKIP = 0
 SKIP_MAX = 0xFFFF
 
@@ -144,6 +146,17 @@ def encode_skip(data: bytes, skip, min_run: int = 3, min_skip: int = 1) -> bytes
 # per frame, and a frame wrongly packed costs more than one wrongly left raw.
 TICK_CYCLES = 209874                    # one 60 Hz tick, tests/e2e/cpu_speed
 SECTOR_TICKS = 0.075                    # 110 raw pixel sectors read in 8.25
+# The 25 MHz SPI core (2026-11-30) with SD_WAIT = 0: a byte is 5 cycles on
+# the wire, so read loops are CPU-bound. read_block_to is 16.75 cycles a
+# byte by count; tests/e2e/sd_speed E measured 20.6 a byte with the block
+# overhead (610,820 B/s), 0.0503 ticks a sector. MEASURED 2026-11-30 on
+# hardware: raw 320x176 tig176_75.vid FRAME LOAD avg = max 5.39 ticks for
+# 115 sectors, so 5.39 = 115 s + 0.235 (ISR) gives 0.0448 (18.4 cyc/B).
+# convert.py --sd-core 25 selects these through F256_SD_CORE, which the
+# pool's workers inherit.
+SD_CORE_25 = os.environ.get("F256_SD_CORE") == "25"
+if SD_CORE_25:
+    SECTOR_TICKS = 0.045
 CYC_LIT_PACKET, CYC_LIT_BYTE = 110, 7.8
 CYC_REP_PACKET, CYC_REP_BYTE = 212, 11.5
 FAST_FILL = 16                          # runs this long take the 16-bit fill
@@ -209,6 +222,12 @@ ROW2_SKIP_PACKET, ROW2_SKIP_CHUNK = 40, 15
 # Raw 320x88 pixels stream through fat.into = 4, which writes two rows:
 # README's 4.88-tick wide frame load, less BM2_OTHER_TICKS, over 55 sectors.
 ROW2_SECTOR_TICKS = 0.078
+# 25 MHz core, no BUSY poll: row2_pixel is 22 cycles plus 1.5 of group
+# control, 6.75 more a byte than read_block_to, so 20.6 + 6.75 + run setup
+# ~28 cycles a byte. MEASURED 2026-11-30: raw tig88_12.vid avg 3.96 =
+# 55 r + 0.46, r = 0.0636 (counted 0.070).
+if SD_CORE_25:
+    ROW2_SECTOR_TICKS = 0.064
 
 
 def decode_ticks_row2(packed: bytes, skips: bool = False) -> float:

@@ -269,6 +269,10 @@ BM2_RAW, BM2_RLE = 0, 1
 # Everything in a 320x176 frame's load but its pixels -- audio, palette,
 # the ISR -- measured as 8.86 - 8.25 ticks at 6 fps (README).
 BM2_OTHER_TICKS = 0.61
+# --sd-core 25: the 5 sectors of audio and palette at 0.045 instead of
+# 0.075 ticks, plus the ISR's unchanged 0.235 (fit to tig176_75.vid, 2026-11-30).
+if os.environ.get("F256_SD_CORE") == "25":
+    BM2_OTHER_TICKS = 0.46
 
 # F256BMV3 (--delta): F256BMV2 plus DELTA frames (README, "Skip packets")
 BM3_DELTA = 2
@@ -984,6 +988,11 @@ Needs Python 3 with numpy and Pillow, and ffmpeg on the PATH."""
 MEASURED_MAX_FPS = {("text", 256): 15, ("text", 512): 15,
                     ("bitmap", "160x88"): 10, ("bitmap", "320x88"): 10,
                     ("bitmap", "320x176"): None}
+# --sd-core 25, raw bitmap frames: (pixel sectors, ticks a sector), counted
+# from the FRAME LOAD averages measured 2026-11-30 (tig160_15 3.39 of 4,
+# tig88_12 3.96 of 5, tig176_75 5.39 of 8), less BM2_OTHER_TICKS.
+RAW_SECTOR_TICKS_25 = {"160x88": (30, 0.098), "320x88": (55, 0.064),
+                       "320x176": (110, 0.045)}
 # The player's frame count, tick total and audio total are all 32 bits
 # (2026-11-25; 16 and 24 before, ~18 minutes). Past these, FAT32's 4 GB file
 # limit (FILE_MAX) always binds first.
@@ -1181,6 +1190,13 @@ def main():
                         "160x88, 7.5 for 320x88; use --size 320x88 --fps 10 "
                         "for the faster wide bitmap option")
 
+    g.add_argument("--sd-core", choices=("12.5", "25"), default="12.5",
+                   help="SD SPI clock of the FPGA core the file is for: 12.5 "
+                        "(default, every released core) or 25, the 2026-11-30 "
+                        "test core with the no-wait driver (branch "
+                        "sd-25mhz-core). Only the load estimates change: "
+                        "which frames are packed or held, and the warnings")
+
     g = ap.add_argument_group("clip and sound")
     g.add_argument("--out", metavar="NAME.vid",
                    help="output file (default: the clip's name, .vid)")
@@ -1247,6 +1263,12 @@ def main():
         if args.kbps is None:
             args.kbps = 128
         return halfres_main(args)
+    if args.sd_core == "25":
+        # Before rle128 is imported and before the pool starts, so every
+        # worker (fork or forkserver) builds the same estimates.
+        os.environ["F256_SD_CORE"] = "25"
+        global BM2_OTHER_TICKS
+        BM2_OTHER_TICKS = 0.46
     bitmap = args.mode == "bitmap"
     v5 = not bitmap and args.glyphs == 512
     bm_w, bm_h = (int(v) for v in args.size.split("x"))
@@ -1289,6 +1311,16 @@ def main():
         print("experimental compressed 320x176 (F256BMV2): needs the RLE "
               "video.pgz; check LATE FRAMES, FRAME LOAD and audio underruns "
               "on hardware.", file=sys.stderr)
+    elif bitmap and args.sd_core == "25":
+        secs, per = RAW_SECTOR_TICKS_25[args.size]
+        est = secs * per + BM2_OTHER_TICKS
+        budget = round(60 / args.fps)
+        fits = [f for f in FPS_CHOICES if est <= round(60 / f)]
+        print(f"25 MHz core estimate: raw {args.size} "
+              f"loads in ~{est:.2f} of {budget} ticks"
+              f"{'' if est <= budget else ' -- LATE'}; fastest that fits: "
+              f"{max(fits) if fits else 'none'} fps. Check FRAME LOAD and "
+              f"LATE FRAMES on hardware.", file=sys.stderr)
     elif MEASURED_MAX_FPS[fmt] is None:
         print("experimental 320x176 mode: 7.5 fps missed hardware deadlines; "
               "use --fps 6 for a control test and check late frames and audio "
